@@ -55,6 +55,7 @@ table { width: 100%; border-collapse: collapse; font-size: .92rem; }
 th, td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
 th { color: var(--muted); font-weight: 600; font-size: .82rem; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.brkEdit { width: 76px; padding: 5px 8px; text-align: right; border-radius: 8px; }
 tr.total td { font-weight: 700; border-top: 2px solid var(--line); }
 .scroll { overflow-x: auto; }
 .tabs { display: flex; gap: 6px; margin-bottom: 16px; flex-wrap: wrap; }
@@ -109,6 +110,10 @@ details summary { cursor: pointer; color: var(--primary); }
       <div class="status">
         <div><span>今日上班</span><b id="stIn">--:--</b></div>
         <div><span>今日下班</span><b id="stOut">--:--</b></div>
+      </div>
+      <div id="brkBox" hidden>
+        <label for="brk" style="margin-top:0">今日休息幾小時?(沒有休息請填 0)</label>
+        <input id="brk" type="number" min="0" max="12" step="0.25" inputmode="decimal" placeholder="例如 1 或 0.5">
       </div>
       <button class="big" id="punchBtn" type="button">打卡</button>
       <div id="geoBox" hidden style="margin-top:8px"></div>
@@ -190,7 +195,7 @@ details summary { cursor: pointer; color: var(--primary); }
       <div class="card">
         <h2>打卡明細</h2>
         <div class="scroll"><table>
-          <thead><tr><th>日期</th><th>員工</th><th>上班(實際→計)</th><th>下班(實際→計)</th><th class="num">工時</th><th class="num">時薪</th><th class="num">薪資</th><th></th></tr></thead>
+          <thead><tr><th>日期</th><th>員工</th><th>上班(實際→計)</th><th>下班(實際→計)</th><th class="num">休息</th><th class="num">工時</th><th class="num">時薪</th><th class="num">薪資</th><th></th></tr></thead>
           <tbody id="detRows"></tbody>
         </table></div>
       </div>
@@ -377,7 +382,7 @@ function geoCheck(st, g) {
 
 function workMin(r) {
   if (!r.in || !r.out) return 0;
-  return Math.max(0, toMin(r.out) - toMin(r.in));
+  return Math.max(0, toMin(r.out) - toMin(r.in) - Math.round((Number(r.brk) || 0) * 60));
 }
 function recPay(r, emp) {
   const w = r.wage ?? (emp && emp.wage) ?? 0;
@@ -565,6 +570,7 @@ function renderMain(t, recs) {
   if (!today) { b.textContent = '上班打卡'; b.dataset.mode = 'in'; }
   else if (today.in && !today.out) { b.textContent = '下班打卡'; b.className = 'big out'; b.dataset.mode = 'out'; }
   else { b.textContent = '今日已完成打卡'; b.disabled = true; b.dataset.mode = ''; }
+  $('brkBox').hidden = b.dataset.mode !== 'out';
   let total = 0;
   $('myRows').innerHTML = recs.map((r) => {
     total += workMin(r);
@@ -576,6 +582,12 @@ function renderMain(t, recs) {
 $('punchBtn').addEventListener('click', async () => {
   const b = $('punchBtn'); const mode = b.dataset.mode;
   if (!mode) return;
+  let brk = 0;
+  if (mode === 'out') {
+    const raw = $('brk').value.trim();
+    brk = Number(raw);
+    if (raw === '' || !isFinite(brk) || brk < 0 || brk > 12) { msg($('mainMsg'), '請先填寫今日休息幾小時(沒有休息請填 0)', 'err'); $('brk').focus(); return; }
+  }
   b.disabled = true; msg($('mainMsg'), '');
   clearTimeout(idleTimer);
   try {
@@ -595,6 +607,8 @@ $('punchBtn').addEventListener('click', async () => {
       if (!rec || !rec.in) throw new Error('找不到今天的上班紀錄');
       if (rec.out) throw new Error('今天已經打過下班卡了');
       const counted = countedTime(n.time, 'out', meta.settings);
+      if (Math.round(brk * 60) > toMin(counted) - toMin(rec.in)) throw new Error('休息時數超過今日上班時數,請確認');
+      rec.brk = brk;
       rec.out = counted; rec.outRaw = n.time; rec.outD = gc.d ?? null; rec.outF = gc.f || null;
       return { type: '下班', raw: n.time, counted };
     }, `punch ${mode} ${me.id}`, initRecords);
@@ -602,9 +616,10 @@ $('punchBtn').addEventListener('click', async () => {
     let note = '';
     if (gc.f === 'far') note = `(提醒:你距離門市約 ${gc.d} 公尺,已標記為位置異常,將由管理員確認)`;
     else if (gc.f === 'nogeo') { note = '(提醒:未取得定位,已標記為「無定位」,將由管理員確認)'; refreshGeoBox(); }
-    msg($('mainMsg'), `${result.type}打卡成功!實際時間 ${result.raw}` + (same ? '' : `,計為 ${result.counted}`) + note, gc.f ? 'info' : 'ok');
+    msg($('mainMsg'), `${result.type}打卡成功!實際時間 ${result.raw}` + (same ? '' : `,計為 ${result.counted}`) + (mode === 'out' ? `,休息 ${brk} 小時` : '') + note, gc.f ? 'info' : 'ok');
     const { t, recs } = await loadMonth();
     renderMain(t, recs);
+    $('brk').value = '';
     b.disabled = true;
     clearTimeout(resetTimer);
     resetTimer = setTimeout(logout, 15000);
@@ -841,7 +856,7 @@ $('empRows').addEventListener('click', async (e) => {
 /* ---------- 統計與紀錄 ---------- */
 async function loadRecords() {
   const ym = $('fMonth').value; if (!ym) return;
-  $('sumRows').innerHTML = $('detRows').innerHTML = '<tr><td colspan="8" class="muted">載入中…</td></tr>';
+  $('sumRows').innerHTML = $('detRows').innerHTML = '<tr><td colspan="9" class="muted">載入中…</td></tr>';
   try {
     const { data } = await dataStore.read(recPath(ym));
     records = (data && data.records) || [];
@@ -873,13 +888,28 @@ function renderStats() {
   $('detRows').innerHTML = rows.map((r) => {
     const emp = getEmp(r.emp);
     return `<tr><td>${esc(r.date)}</td><td>${esc(empName(r.emp))}${r.edited ? ' <span class="tag">已修改</span>' : ''}</td>
-      <td>${cell(r.in, r.inRaw, r.inF, r.inD)}</td><td>${cell(r.out, r.outRaw, r.outF, r.outD)}</td>
+      <td>${cell(r.in, r.inRaw, r.inF, r.inD)}</td><td>${cell(r.out, r.outRaw, r.outF, r.outD)}</td><td class="num"><input class="brkEdit" type="number" min="0" max="12" step="0.25" value="${esc(r.brk || 0)}" data-id="${esc(r.id)}" data-old="${esc(r.brk || 0)}" title="修改休息時數(小時),修改後自動儲存並重新計算工時"></td>
       <td class="num">${r.out ? fmtH(workMin(r)) + ' h' : '—'}</td><td class="num">${esc(r.wage ?? (emp && emp.wage) ?? '-')}</td><td class="num">${r.out ? money(recPay(r, emp)) : '—'}</td>
       <td><div class="actions"><button class="ghost sm" data-act="edit" data-id="${esc(r.id)}">修改</button><button class="ghost sm" data-act="del" data-id="${esc(r.id)}">刪除</button></div></td></tr>`;
-  }).join('') || '<tr><td colspan="8" class="muted">本月沒有紀錄</td></tr>';
+  }).join('') || '<tr><td colspan="9" class="muted">本月沒有紀錄</td></tr>';
 }
 
 const okTime = (t) => /^\d{2}:\d{2}$/.test(t);
+$('detRows').addEventListener('change', async (e) => {
+  const inp = e.target.closest('.brkEdit'); if (!inp) return;
+  const r = records.find((x) => x.id === inp.dataset.id); if (!r) return;
+  const brk = Number(inp.value);
+  try {
+    if (inp.value === '' || !isFinite(brk) || brk < 0 || brk > 12) throw new Error('休息時數需介於 0~12 小時');
+    if (r.out && Math.round(brk * 60) > toMin(r.out) - toMin(r.in)) throw new Error('休息時數超過上班時數');
+    inp.disabled = true;
+    await dataStore.mutate(recPath(r.date.slice(0, 7)), (c) => {
+      const x = (c.records || []).find((y) => y.id === r.id); if (!x) throw new Error('找不到這筆紀錄(可能已被刪除)');
+      x.brk = brk; x.edited = true;
+    }, `edit break ${r.id}`, initRecords);
+    toast('休息時數已更新,工時已重新計算'); await loadRecords();
+  } catch (err) { toast(err.message, true); inp.value = inp.dataset.old; inp.disabled = false; }
+});
 $('detRows').addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b) return;
   const r = records.find((x) => x.id === b.dataset.id); if (!r) return;
@@ -892,15 +922,19 @@ $('detRows').addEventListener('click', (e) => {
     formDialog(`修改打卡:${empName(r.emp)} ${r.date}`, [
       { k: 'in', label: `上班時間(計入)　實際打卡:${r.inRaw || '—'}`, type: 'time', value: r.in || '', required: true },
       { k: 'out', label: `下班時間(計入)　實際打卡:${r.outRaw || '—'}`, type: 'time', value: r.out || '', hint: '尚未下班可留空' },
+      { k: 'brk', label: '休息時數(小時,會從工時扣除)', type: 'number', value: r.brk ?? 0, min: 0, step: 0.25 },
       { k: 'wage', label: '此筆時薪 (NT$)', type: 'number', value: r.wage ?? (getEmp(r.emp) || {}).wage ?? 0, min: 0, step: 1, required: true },
       ...((r.inF || r.outF) ? [{ k: 'flag', label: '位置異常標記', options: [['keep', '保留標記'], ['clear', '已確認無誤,清除標記']], value: 'keep' }] : []),
     ], async (v) => {
       if (!okTime(v.in)) throw new Error('請填寫上班時間');
       if (v.out && !okTime(v.out)) throw new Error('下班時間格式錯誤');
       if (v.out && toMin(v.out) < toMin(v.in)) throw new Error('下班時間不可早於上班時間');
+      const brk = Number(v.brk || 0);
+      if (!(brk >= 0)) throw new Error('休息時數格式錯誤');
+      if (v.out && Math.round(brk * 60) > toMin(v.out) - toMin(v.in)) throw new Error('休息時數超過上班時數');
       await dataStore.mutate(path, (c) => {
         const x = (c.records || []).find((y) => y.id === r.id); if (!x) throw new Error('找不到這筆紀錄(可能已被刪除)');
-        x.in = v.in; x.out = v.out || null; x.wage = Number(v.wage); x.edited = true;
+        x.in = v.in; x.out = v.out || null; x.brk = brk; x.wage = Number(v.wage); x.edited = true;
         if (v.flag === 'clear') { x.inF = null; x.outF = null; }
         if (!x.out) x.outRaw = null;
       }, `edit record ${r.id}`, initRecords);
@@ -918,15 +952,19 @@ $('btnAdd').onclick = () => {
     { k: 'date', label: '日期', type: 'date', value: taipei().date, required: true },
     { k: 'in', label: '上班時間(計入)', type: 'time', value: '10:30', required: true },
     { k: 'out', label: '下班時間(計入)', type: 'time', value: '16:00' },
+    { k: 'brk', label: '休息時數(小時)', type: 'number', value: 0, min: 0, step: 0.25 },
   ], async (v) => {
     const emp = getEmp(v.emp);
     if (!v.date) throw new Error('請選擇日期');
     if (!okTime(v.in)) throw new Error('請填寫上班時間');
     if (v.out && toMin(v.out) < toMin(v.in)) throw new Error('下班時間不可早於上班時間');
+    const brk = Number(v.brk || 0);
+    if (!(brk >= 0)) throw new Error('休息時數格式錯誤');
+    if (v.out && Math.round(brk * 60) > toMin(v.out) - toMin(v.in)) throw new Error('休息時數超過上班時數');
     await dataStore.mutate(recPath(v.date.slice(0, 7)), (c) => {
       c.records = c.records || [];
       if (c.records.some((x) => x.emp === v.emp && x.date === v.date)) throw new Error('該員工當天已有紀錄,請直接修改');
-      c.records.push({ id: rid('r'), emp: v.emp, date: v.date, in: v.in, inRaw: null, out: v.out || null, outRaw: null, wage: emp.wage, edited: true });
+      c.records.push({ id: rid('r'), emp: v.emp, date: v.date, in: v.in, inRaw: null, out: v.out || null, outRaw: null, brk, wage: emp.wage, edited: true });
     }, `add record ${v.emp} ${v.date}`, initRecords);
     toast('已補登'); $('fMonth').value = v.date.slice(0, 7); await loadRecords();
   }, '新增');
@@ -934,10 +972,10 @@ $('btnAdd').onclick = () => {
 
 $('btnCsv').onclick = () => {
   const q = (s) => `"${String(s ?? '').replace(/"/g, '""')}"`;
-  const lines = [['日期', '員工', '上班實際', '上班計入', '下班實際', '下班計入', '工時(小時)', '時薪', '薪資'].map(q).join(',')];
+  const lines = [['日期', '員工', '上班實際', '上班計入', '下班實際', '下班計入', '休息(小時)', '工時(小時)', '時薪', '薪資'].map(q).join(',')];
   filtered().forEach((r) => {
     const emp = getEmp(r.emp), done = !!r.out;
-    lines.push([r.date, empName(r.emp), r.inRaw || '', r.in || '', r.outRaw || '', r.out || '', done ? fmtH(workMin(r)) : '', r.wage ?? (emp && emp.wage) ?? '', done ? recPay(r, emp) : ''].map(q).join(','));
+    lines.push([r.date, empName(r.emp), r.inRaw || '', r.in || '', r.outRaw || '', r.out || '', done ? (r.brk || 0) : '', done ? fmtH(workMin(r)) : '', r.wage ?? (emp && emp.wage) ?? '', done ? recPay(r, emp) : ''].map(q).join(','));
   });
   const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `打卡紀錄_${$('fMonth').value}.csv`; a.click();
